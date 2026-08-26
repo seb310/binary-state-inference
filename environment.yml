@@ -1,0 +1,27 @@
+name: binary-state-inference
+
+channels:
+    - conda-forge
+    - defaults
+
+dependencies:
+    - python=3.11
+    - pip
+
+    # Core scientific stack
+    - numpy
+    - scipy
+    - matplotlib
+    - graph-tool
+
+    # Development
+    - pytest
+    - ipykernel
+    - jupyterlab
+    - ipywidgets
+    - ruff
+    - mypy
+
+    # Package installation
+    - pip:
+       - -e ".[dev,sim]"

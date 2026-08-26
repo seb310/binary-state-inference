@@ -1,0 +1,61 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.conda/
+conda-meta/
+
+# Packaging/build artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDE/editor files
+.vscode/
+.idea/
+.DS_Store
+
+# Logs
+*.log
+logs/
+Logs/
+
+# Project outputs
+outputs/
+figures/
+results/
+experiments/
+
+# Large/generated data
+data/raw/
+data/processed/
+*.npz
+*.npy
+*.csv
+*.pkl
+*.pickle
+*.h5
+*.hdf5
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# OS files
+Thumbs.db
