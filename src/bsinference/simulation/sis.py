@@ -1,7 +1,9 @@
 """Module containing functions used to simulate the SIS model on networks."""
 
 from collections.abc import Collection, Hashable
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 
 import EoN
 import networkx as nx
@@ -411,6 +413,112 @@ def sample_sis_trajectory(
     )
 
 
+@dataclass(frozen=True)
+class _SISRealisationTask:
+    """
+    Task parameters for one SIS ensemble worker.
+
+    Attributes
+    ----------
+    index : int
+        The index of the realisation in the ensemble.
+    initial_infecteds : tuple[Hashable, ...]
+        The initial infected nodes for the realisation.
+    simulation_seed : int
+        The random seed for the SIS simulation of the realisation.
+    """
+
+    index: int
+    initial_infecteds: tuple[Hashable, ...]
+    simulation_seed: int
+
+
+@dataclass(frozen=True)
+class _SISRealisationResult:
+    """
+    Results returned by one SIS ensemble worker.
+
+    Attributes
+    ----------
+    index : int
+        The index of the realisation in the ensemble.
+    susceptible_fraction : NDArray[np.float64]
+        The fraction of susceptible nodes at the sampled times.
+    initial_reduced_state : NDArray[np.float64]
+        The initial reduced state of the graph.
+    """
+
+    index: int
+    susceptible_fraction: NDArray[np.float64]
+    initial_reduced_state: NDArray[np.float64]
+
+
+def _simulate_sis_realisation(
+    task: _SISRealisationTask,
+    *,
+    graph: nx.Graph,
+    beta: float,
+    gamma: float,
+    times: NDArray[np.float64],
+) -> _SISRealisationResult:
+    """
+    Helper function to simulate one SIS realisation for the ensemble.
+
+    Parameters
+    ----------
+    task : _SISRealisationTask
+        The task parameters for the realisation.
+    graph : nx.Graph
+        The input graph on which to simulate the SIS model.
+    beta : float
+        The per-edge infection rate.
+    gamma : float
+        The recovery rate.
+    times : NDArray[np.float64]
+        Strictly increasing evaluation times at which to sample the trajectory.
+
+    Returns
+    -------
+    _SISRealisationResult
+        The results of the SIS realisation, including the index, susceptible
+        fraction, and initial reduced state.
+    """
+    # Extract realisation task parameters
+    initial_infecteds = task.initial_infecteds
+    simulation_seed = task.simulation_seed
+
+    # Compute initial reduced state
+    initial_reduced_state = reduced_binary_state(
+        graph=graph,
+        state_1_nodes=initial_infecteds,
+    )
+
+    # Simulate the SIS process
+    sis_event_trajectory = simulate_sis(
+        graph=graph,
+        beta=beta,
+        gamma=gamma,
+        initial_infecteds=initial_infecteds,
+        t_max=times[-1],
+        seed=simulation_seed,
+    )
+
+    # Sample the trajectory on ``times``
+    sis_sampled_trajectory = sample_sis_trajectory(
+        trajectory=sis_event_trajectory,
+        times=times,
+    )
+
+    # Convert counts to fractions
+    susceptible_fraction = sis_sampled_trajectory.susceptible / graph.number_of_nodes()
+
+    return _SISRealisationResult(
+        index=task.index,
+        susceptible_fraction=susceptible_fraction,
+        initial_reduced_state=initial_reduced_state,
+    )
+
+
 def simulate_sis_ensemble(
     graph: nx.Graph,
     beta: float,
@@ -420,6 +528,7 @@ def simulate_sis_ensemble(
     *,
     n_realisations: int,
     seed: int | None = None,
+    n_workers: int = 1,
     show_progress: bool = False,
 ) -> SISEnsemble:
     """
@@ -441,6 +550,9 @@ def simulate_sis_ensemble(
         The number of independent SIS simulations to run.
     seed : int | None, optional
         The random seed for reproducibility. If None, a random seed is used.
+    n_workers : int, optional
+        The number of parallel workers to use for the ensemble simulations.
+        Default is 1 (no parallelism).
     show_progress : bool, optional
         Whether to display a progress bar for the ensemble simulations. Default is False.
 
@@ -453,9 +565,10 @@ def simulate_sis_ensemble(
     ------
     ValueError
         If any of the input parameters are invalid, such as an empty graph,
-        non-positive number of realisations, or invalid evaluation times.
+        non-positive number of realisations or workers, or invalid evaluation
+        times.
     """
-    # Vlidate times is one-dimensional
+    # Validate times is one-dimensional
     if times.ndim != 1:
         raise ValueError("times must be one-dimensional.")
     # Validate times is not empty
@@ -475,13 +588,19 @@ def simulate_sis_ensemble(
     # Validate n_realisations is a positive integer
     if not isinstance(n_realisations, (int, np.integer)) or n_realisations <= 0:
         raise ValueError("n_realisations must be a positive integer.")
+    # Validate n_workers is a positive integer
+    if not isinstance(n_workers, (int, np.integer)) or n_workers <= 0:
+        raise ValueError("n_workers must be a positive integer.")
 
-    # Extract number of nodes
-    N = graph.number_of_nodes()
-
-    # Define lists to store results
-    initial_reduced_states = []
-    susceptible_fraction = []
+    # Define arrays to store results
+    susceptible_fraction = np.empty(
+        (n_realisations, len(times)),
+        dtype=np.float64,
+    )
+    initial_reduced_states = np.empty(
+        (n_realisations, 3),
+        dtype=np.float64,
+    )
 
     # Initialise rngs
     initial_seed, simulation_seed = np.random.SeedSequence(seed).spawn(2)
@@ -489,45 +608,72 @@ def simulate_sis_ensemble(
     initial_rng = np.random.default_rng(initial_seed)
     simulation_seed_rng = np.random.default_rng(simulation_seed)
 
-    for _realisation in tqdm(
-        range(n_realisations), disable=not show_progress, desc="SIS realisations"
-    ):
+    # Define task list
+    tasks = []
+
+    for index in range(n_realisations):
         # Sample initial fraction of infected nodes
-        initial_infecteds = sample_bernoulli_state_1_nodes(
-            graph=graph,
-            probability=initial_infected_probability,
-            rng=initial_rng,
+        sampled_initial_infecteds = sample_bernoulli_state_1_nodes(
+            graph=graph, probability=initial_infected_probability, rng=initial_rng
         )
 
-        # Compute initial reduced state
-        initial_reduced_state = reduced_binary_state(
-            graph=graph,
-            state_1_nodes=initial_infecteds,
-        )
-        initial_reduced_states.append(initial_reduced_state)
-
-        # Simulate the SIS process
-        realisation_seed = int(simulation_seed_rng.integers(0, np.iinfo(np.uint32).max))
-        sis_event_trajectory = simulate_sis(
-            graph=graph,
-            beta=beta,
-            gamma=gamma,
-            initial_infecteds=initial_infecteds,
-            t_max=times[-1],
-            seed=realisation_seed,
+        # Store initially infected nodes in graph-node order
+        initial_infecteds = tuple(
+            node for node in graph.nodes if node in sampled_initial_infecteds
         )
 
-        # Sample the trajectory on ``times``
-        sis_sampled_trajectory = sample_sis_trajectory(
-            trajectory=sis_event_trajectory,
-            times=times,
+        # Initialise the simulation seed
+        simulation_seed = int(simulation_seed_rng.integers(0, np.iinfo(np.uint32).max))
+
+        # Append to tasks
+        tasks.append(
+            _SISRealisationTask(
+                index=index,
+                initial_infecteds=initial_infecteds,
+                simulation_seed=simulation_seed,
+            )
         )
 
-        # Convert counts to fractions
-        susceptible_fraction.append(sis_sampled_trajectory.susceptible / N)
+    # Initialise worker
+    worker = partial(
+        _simulate_sis_realisation,
+        graph=graph,
+        beta=beta,
+        gamma=gamma,
+        times=times,
+    )
+
+    # Run simulations sequentially
+    if n_workers == 1:
+        results = map(worker, tasks)
+
+        for result in tqdm(
+            results,
+            total=n_realisations,
+            disable=not show_progress,
+            desc="SIS realisations",
+        ):
+            susceptible_fraction[result.index] = result.susceptible_fraction
+            initial_reduced_states[result.index] = result.initial_reduced_state
+
+    # Run simulations in parallel
+    else:
+        effective_workers = min(int(n_workers), int(n_realisations))
+
+        with ProcessPoolExecutor(max_workers=effective_workers) as executor:
+            results = executor.map(worker, tasks)
+
+            for result in tqdm(
+                results,
+                total=n_realisations,
+                disable=not show_progress,
+                desc="SIS realisations",
+            ):
+                susceptible_fraction[result.index] = result.susceptible_fraction
+                initial_reduced_states[result.index] = result.initial_reduced_state
 
     return SISEnsemble(
         times=times,
-        susceptible_fraction=np.array(susceptible_fraction, dtype=np.float64),
-        initial_reduced_states=np.array(initial_reduced_states, dtype=np.float64),
+        susceptible_fraction=susceptible_fraction,
+        initial_reduced_states=initial_reduced_states,
     )

@@ -395,6 +395,34 @@ def test_simulate_sis_ensemble_is_reproducible() -> None:
     )
 
 
+def test_simulate_sis_ensemble_is_worker_count_independent() -> None:
+    """Parallelism must not change seeded trajectories or their ordering."""
+    arguments = {
+        "graph": nx.barabasi_albert_graph(24, 2, seed=3),
+        "beta": 0.8,
+        "gamma": 1.0,
+        "initial_infected_probability": 0.25,
+        "times": np.array([0.0, 0.5, 1.0]),
+        "n_realisations": 3,
+        "seed": 17,
+    }
+
+    serial = simulate_sis_ensemble(**arguments, n_workers=1)
+    parallel = simulate_sis_ensemble(**arguments, n_workers=2)
+    repeated_with_excess_workers = simulate_sis_ensemble(**arguments, n_workers=8)
+
+    for candidate in (parallel, repeated_with_excess_workers):
+        np.testing.assert_array_equal(candidate.times, serial.times)
+        np.testing.assert_array_equal(
+            candidate.susceptible_fraction,
+            serial.susceptible_fraction,
+        )
+        np.testing.assert_array_equal(
+            candidate.initial_reduced_states,
+            serial.initial_reduced_states,
+        )
+
+
 def test_simulate_sis_ensemble_uses_distinct_simulation_seeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -405,7 +433,7 @@ def test_simulate_sis_ensemble_uses_distinct_simulation_seeds(
         graph: nx.Graph,
         beta: float,
         gamma: float,
-        initial_infecteds: set[int],
+        initial_infecteds: tuple[int, ...],
         *,
         t_max: float,
         seed: int,
@@ -477,6 +505,24 @@ def test_simulate_sis_ensemble_rejects_invalid_realisation_count(
             initial_infected_probability=0.25,
             times=np.array([0.0, 1.0]),
             n_realisations=n_realisations,  # type: ignore[arg-type]
+            seed=17,
+        )
+
+
+@pytest.mark.parametrize("n_workers", [0, -1, 1.5])
+def test_simulate_sis_ensemble_rejects_invalid_worker_count(
+    n_workers: int | float,
+) -> None:
+    """The number of workers must be a strictly positive integer."""
+    with pytest.raises(ValueError, match="n_workers must be a positive integer"):
+        simulate_sis_ensemble(
+            graph=nx.path_graph(4),
+            beta=0.8,
+            gamma=1.0,
+            initial_infected_probability=0.25,
+            times=np.array([0.0, 1.0]),
+            n_realisations=2,
+            n_workers=n_workers,  # type: ignore[arg-type]
             seed=17,
         )
 
