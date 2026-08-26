@@ -7,14 +7,14 @@ This repository provides a clean implementation of the forward AME–LNA framewo
 The reduced LNA covariance computed by the codebase is stored on the fluctuation scale:
 
 $$
-C(t)=N\,\operatorname{Cov}\!\left[\boldsymbol{\phi}(t)\right].
+C(t)=N\,\mathrm{Cov}\left[\boldsymbol{\phi}(t)\right].
 $$
 
 Covariances of the reduced densities are recovered by dividing by the realised
 population size. For example,
 
 $$
-\operatorname{Var}[\phi_S(t)] \approx \frac{C_{\phi_S,\phi_S}(t)}{N}.
+\mathrm{Var}[\phi_S(t)] \approx \frac{C_{\phi_S,\phi_S}(t)}{N}.
 $$
 
 ## Repository layout
